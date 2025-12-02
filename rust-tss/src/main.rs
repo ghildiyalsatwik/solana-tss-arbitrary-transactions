@@ -32,7 +32,7 @@ use crate::serialization::{
 
 
 // Shared in-memory storage for signer keypairs (only for this demo)
-type SignerStore = Arc<Mutex<HashMap<u8, Keypair>>>;
+type SignerStore = Arc<Mutex<HashMap<u8, Arc<Keypair>>>>;
 type SecretStore = Arc<Mutex<HashMap<u8, crate::serialization::SecretAggStepOne>>>;
 
 
@@ -112,7 +112,8 @@ async fn generate(
     // Store the Keypair *in memory* for this signer_id
     {
         let mut guard = state.signers.lock().unwrap();
-        guard.insert(req.signer_id, keypair);
+        guard.insert(req.signer_id, Arc::new(keypair));
+
     }
 
     println!("Generated signer {} with pubkey {}", req.signer_id, public_key);
@@ -149,7 +150,9 @@ async fn step_one(
     Json(req): Json<StepOneRequest>,
 ) -> Json<StepOneResponse> {
     let guard = state.signers.lock().unwrap();
-    let keypair = guard.get(&req.signer_id).expect("unknown signer id");
+    let keypair_arc = guard.get(&req.signer_id).expect("unknown signer id").clone();
+    let keypair = keypair_arc.as_ref();
+
 
     // Perform musig2 step one
     let (msg1, secret) = tss::step_one(keypair);
@@ -182,11 +185,9 @@ async fn step_two(
 ) -> Json<StepTwoResponse> {
     // Load keypair for this signer
     let guard = state.signers.lock().unwrap();
-    let keypair = guard
-        .get(&req.signer_id)
-        .expect("unknown signer id")
-        .clone();
-    drop(guard);
+    let keypair_arc = guard.get(&req.signer_id).expect("unknown signer id").clone();
+let keypair = keypair_arc.as_ref();
+drop(guard);
 
     // Decode transaction (base64 → bytes → Transaction)
     let tx_bytes = base64::engine::general_purpose::STANDARD

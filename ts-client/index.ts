@@ -4,7 +4,10 @@ import {
   Connection,
   LAMPORTS_PER_SOL,
   PublicKey,
+  SystemProgram,
+  Transaction,
 } from "@solana/web3.js";
+import bs58 from "bs58";
 
 type GenerateResponse = {
   signer_id: number;
@@ -16,10 +19,15 @@ type AggregateResponse = {
 };
 
 type StepOneResponse = {
-    signer_id: number;
-    public_message: string;
-    secret_state: string;
-  };
+  signer_id: number;
+  public_message: string;
+  secret_state: string;
+};
+
+type StepTwoResponse = {
+  signer_id: number;
+  partial_signature: string;
+};
 
 const BASE_URL = "http://127.0.0.1:3000";
 
@@ -27,41 +35,122 @@ async function main() {
   console.log("🔑 Generating keypairs for signer 1 and 2...");
 
   const signer1 = await generate(1);
-  console.log("Signer 1 pubkey:", signer1.public_key);
-
   const signer2 = await generate(2);
+
+  console.log("Signer 1 pubkey:", signer1.public_key);
   console.log("Signer 2 pubkey:", signer2.public_key);
 
   console.log("🧮 Aggregating keys...");
   const agg = await aggregateKeys([signer1.public_key, signer2.public_key]);
-  console.log("Aggregated pubkey:", agg.aggregated_pubkey);
+  const aggregatedPubkey = new PublicKey(agg.aggregated_pubkey);
+
+  console.log("Aggregated pubkey:", aggregatedPubkey.toBase58());
 
   console.log("💧 Requesting airdrop on devnet...");
-  const sig = await airdropTo(agg.aggregated_pubkey, 0.5);
+  const sig = await airdropTo(aggregatedPubkey.toBase58(), 0.5);
   console.log("Airdrop signature:", sig);
 
+  // ----------------------------------------
+  // STEP 1 FOR BOTH SIGNERS
+  // ----------------------------------------
   console.log("🔑 Step 1 (nonce commitments)...");
 
-const step1_1 = await stepOne(1);
-console.log("Signer 1 Public Msg:", step1_1.public_message);
-console.log("Signer 1 Secret   :", step1_1.secret_state);
+  const step1_1 = await stepOne(1);
+  const step1_2 = await stepOne(2);
 
-const step1_2 = await stepOne(2);
-console.log("Signer 2 Public Msg:", step1_2.public_message);
-console.log("Signer 2 Secret   :", step1_2.secret_state);
+  console.log("Signer 1 Public Msg:", step1_1.public_message);
+  console.log("Signer 1 Secret   :", step1_1.secret_state);
 
-// Save them for later use in step two
-const secret1 = step1_1.secret_state;
-const secret2 = step1_2.secret_state;
+  console.log("Signer 2 Public Msg:", step1_2.public_message);
+  console.log("Signer 2 Secret   :", step1_2.secret_state);
+
+  // Save for Step 2
+  const firstMessages = [step1_1.public_message, step1_2.public_message];
+
+  const secretStates = [step1_1.secret_state, step1_2.secret_state];
+
+  // ----------------------------------------
+  // BUILD UNSIGNED TRANSACTION (0.25 SOL)
+  // ----------------------------------------
+  console.log("🧱 Building transaction (0.25 SOL)...");
+
+  const connection = new Connection(clusterApiUrl("devnet"), "confirmed");
+  const recent = await connection.getLatestBlockhash();
+
+  const tx = new Transaction({
+    feePayer: aggregatedPubkey,
+    recentBlockhash: recent.blockhash,
+  });
+
+  tx.add(
+    SystemProgram.transfer({
+      fromPubkey: aggregatedPubkey,
+      toPubkey: new PublicKey("D6cjkmS61Ar8UGFCCsq7QSH8y35WWy28vwYAJKNK6EXC"),
+      lamports: 0.25 * LAMPORTS_PER_SOL,
+    })
+  );
+
+  // Base64-encode unsigned tx
+  const txBase64 = tx.serialize({ requireAllSignatures: false }).toString("base64");
+
+  console.log("Unsigned Tx (base64):", txBase64);
+
+  // ----------------------------------------
+  // STEP TWO (PARTIAL SIGNATURES)
+  // ----------------------------------------
+  console.log("✍️ Step 2 (partial signing)...");
+
+  const partial1 = await stepTwo(
+    1,
+    txBase64,
+    [signer1.public_key as string, signer2.public_key as string],
+    firstMessages as string[],
+    secretStates[0] as string
+  );
+
+  console.log("Signer 1 Partial Signature:", partial1.partial_signature);
+
+  const partial2 = await stepTwo(
+    2,
+    txBase64,
+    [signer1.public_key as string, signer2.public_key as string],
+    firstMessages as string[],
+    secretStates[1] as string
+  );
+
+  console.log("Signer 2 Partial Signature:", partial2.partial_signature);
+
+  console.log("🎉 Partial signing complete.");
 }
 
+// ----------------------
+// API call wrappers
+// ----------------------
+
 async function stepOne(signerId: number): Promise<StepOneResponse> {
-    const { data } = await axios.post<StepOneResponse>(
-      `${BASE_URL}/step_one`,
-      { signer_id: signerId }
-    );
-    return data;
-  }
+  const { data } = await axios.post<StepOneResponse>(`${BASE_URL}/step_one`, {
+    signer_id: signerId,
+  });
+  return data;
+}
+
+async function stepTwo(
+  signerId: number,
+  txBase64: string,
+  keys: string[],
+  firstMessages: string[],
+  secretState: string
+): Promise<StepTwoResponse> {
+  const { data } = await axios.post<StepTwoResponse>(`${BASE_URL}/step_two`, {
+    signer_id: signerId,
+    tx: txBase64,
+    keys,
+    first_messages: firstMessages,
+    secret_state: secretState,
+  });
+
+  return data;
+}
 
 async function generate(signerId: number): Promise<GenerateResponse> {
   const { data } = await axios.post<GenerateResponse>(`${BASE_URL}/generate`, {
