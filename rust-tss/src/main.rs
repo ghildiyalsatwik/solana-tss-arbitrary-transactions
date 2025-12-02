@@ -3,6 +3,7 @@
 mod error;
 mod serialization;
 mod tss;
+use base64::Engine;
 
 use axum::{
     extract::State,
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use solana_sdk::{
     pubkey::Pubkey,
     signature::{Keypair, Signer},
+    transaction::Transaction,
 };
 use std::{
     collections::HashMap,
@@ -23,6 +25,10 @@ use std::{
 };
 use tokio::net::TcpListener;
 use crate::serialization::Serialize as B58Serialize;
+use crate::serialization::{
+    AggMessage1,
+    SecretAggStepOne,
+};
 
 
 // Shared in-memory storage for signer keypairs (only for this demo)
@@ -73,6 +79,21 @@ struct StepOneResponse {
     signer_id: u8,
     public_message: String,
     secret_state: String,
+}
+
+#[derive(Deserialize)]
+struct StepTwoRequest {
+    signer_id: u8,
+    tx: String,                     // base64-encoded Transaction
+    keys: Vec<String>,              // all signer pubkeys
+    first_messages: Vec<String>,    // bs58 AggMessage1 (other parties)
+    secret_state: String,           // bs58 SecretAggStepOne (this signer)
+}
+
+#[derive(Serialize)]
+struct StepTwoResponse {
+    signer_id: u8,
+    partial_signature: String,      // bs58-encoded PartialSignature
 }
 
 // ==================
@@ -155,6 +176,60 @@ async fn step_one(
     })
 }
 
+async fn step_two(
+    State(state): State<AppState>,
+    Json(req): Json<StepTwoRequest>,
+) -> Json<StepTwoResponse> {
+    // Load keypair for this signer
+    let guard = state.signers.lock().unwrap();
+    let keypair = guard
+        .get(&req.signer_id)
+        .expect("unknown signer id")
+        .clone();
+    drop(guard);
+
+    // Decode transaction (base64 → bytes → Transaction)
+    let tx_bytes = base64::engine::general_purpose::STANDARD
+    .decode(&req.tx)
+    .expect("invalid base64 tx");
+    let tx: Transaction = bincode::deserialize(&tx_bytes)
+    .expect("failed to deserialize transaction");
+
+
+    // Parse all signer pubkeys
+    let keys: Vec<Pubkey> = req
+        .keys
+        .iter()
+        .map(|k| Pubkey::from_str(k).expect("invalid pubkey"))
+        .collect();
+
+    // Deserialize other parties' public messages
+    let first_messages: Vec<AggMessage1> = req
+        .first_messages
+        .iter()
+        .map(|s| AggMessage1::deserialize_bs58(s.as_bytes()).expect("bad AggMessage1"))
+        .collect();
+
+    // Deserialize secret state for this signer
+    let secret_state =
+        SecretAggStepOne::deserialize_bs58(req.secret_state.as_bytes()).expect("bad SecretAggStepOne");
+
+    let partial = tss::step_two(&keypair, tx, keys, first_messages, secret_state)
+        .expect("step_two failed");
+
+    let partial_signature = partial.serialize_bs58();
+
+    println!(
+        "Signer {} partial signature: {}",
+        req.signer_id, partial_signature
+    );
+
+    Json(StepTwoResponse {
+        signer_id: req.signer_id,
+        partial_signature,
+    })
+}
+
 // ==================
 // Bootstrap
 // ==================
@@ -170,6 +245,7 @@ async fn main() {
     .route("/generate", post(generate))
     .route("/aggregate_keys", post(aggregate_keys))
     .route("/step_one", post(step_one))   // NEW
+    .route("/step_two", post(step_two))
     .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
