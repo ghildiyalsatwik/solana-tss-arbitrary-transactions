@@ -28,7 +28,9 @@ use crate::serialization::Serialize as B58Serialize;
 use crate::serialization::{
     AggMessage1,
     SecretAggStepOne,
+    PartialSignature
 };
+use solana_client::rpc_client::RpcClient;
 
 
 // Shared in-memory storage for signer keypairs (only for this demo)
@@ -94,6 +96,18 @@ struct StepTwoRequest {
 struct StepTwoResponse {
     signer_id: u8,
     partial_signature: String,      // bs58-encoded PartialSignature
+}
+
+#[derive(Deserialize)]
+struct FinalSignRequest {
+    tx: String,                     // base64 unsigned transaction
+    signatures: Vec<String>,        // bs58 partial signatures
+    keys: Vec<String>,              // original signer pubkeys (as strings)
+}
+
+#[derive(Serialize)]
+struct FinalSignResponse {
+    tx_signature: String,           // real Solana tx signature after broadcast
 }
 
 // ==================
@@ -215,6 +229,9 @@ drop(guard);
     let secret_state =
         SecretAggStepOne::deserialize_bs58(req.secret_state.as_bytes()).expect("bad SecretAggStepOne");
 
+    println!("RUST step_two unsigned tx (hex) = {}", hex::encode(bincode::serialize(&tx).unwrap()));
+
+
     let partial = tss::step_two(&keypair, tx, keys, first_messages, secret_state)
         .expect("step_two failed");
 
@@ -228,6 +245,68 @@ drop(guard);
     Json(StepTwoResponse {
         signer_id: req.signer_id,
         partial_signature,
+    })
+}
+
+async fn finalize(
+    Json(req): Json<FinalSignRequest>
+) -> Json<FinalSignResponse> {
+
+    // ----------------------------
+    // Deserialize original TX
+    // ----------------------------
+    let tx_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&req.tx)
+        .expect("invalid base64");
+    let mut tx: Transaction = bincode::deserialize(&tx_bytes)
+        .expect("invalid tx");
+
+    println!("TX Blockhash from TS = {}", tx.message.recent_blockhash);
+
+    println!("[finalize] tx BEFORE attach sig (hex) = {}", hex::encode(bincode::serialize(&tx).unwrap()));
+
+
+    // ----------------------------
+    // Deserialize partial signatures
+    // ----------------------------
+    let partials: Vec<PartialSignature> = req.signatures
+        .iter()
+        .map(|s| PartialSignature::deserialize_bs58(s.as_bytes()).expect("bad partial sig"))
+        .collect();
+
+    // ----------------------------
+    // Parse pubkeys for key aggregation
+    // ----------------------------
+    let signer_keys: Vec<Pubkey> = req.keys
+        .iter()
+        .map(|k| Pubkey::from_str(k).unwrap())
+        .collect();
+
+    // ----------------------------
+    // Aggregate signatures
+    // ----------------------------
+    let full_tx = tss::aggregate_and_attach_signature(tx, signer_keys, partials)
+        .expect("failed to aggregate");
+
+    println!("TX Blockhash from TS4 = {}", full_tx.message.recent_blockhash);
+
+    // ----------------------------
+    // Broadcast to Devnet RPC
+    // ----------------------------
+    let rpc = RpcClient::new("https://api.devnet.solana.com".to_string());
+
+    println!("RUST RPC Slot: {}", rpc.get_slot().unwrap());
+    println!("RUST Latest Blockhash: {:?}", rpc.get_latest_blockhash());
+
+    println!("[finalize] final tx to broadcast (hex) = {}", hex::encode(bincode::serialize(&full_tx).unwrap()));
+    println!("[finalize] blockhash inside tx = {}", full_tx.message.recent_blockhash);
+
+    let sig = rpc.send_transaction(&full_tx).expect("send failed");
+
+    println!("Broadcasted Final Tx: {}", sig);
+
+    Json(FinalSignResponse {
+        tx_signature: sig.to_string(),
     })
 }
 
@@ -247,6 +326,7 @@ async fn main() {
     .route("/aggregate_keys", post(aggregate_keys))
     .route("/step_one", post(step_one))   // NEW
     .route("/step_two", post(step_two))
+    .route("/finalize", post(finalize))
     .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));

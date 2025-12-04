@@ -20,6 +20,7 @@ console = "0.16"
 thiserror = "1"
 base64 = "0.22"
 bincode = "1"
+hex = "0.4"
 
 [patch.crates-io]
 curv-kzen = { path = "vendor/curv-kzen" }

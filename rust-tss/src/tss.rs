@@ -1,5 +1,5 @@
 use crate::error::Error;
-use curv::elliptic::curves::{Ed25519, Point};
+use curv::elliptic::curves::{Scalar, Point, Ed25519};
 use multi_party_eddsa::protocols::musig2;
 use solana_sdk::pubkey::Pubkey;
 use multi_party_eddsa::protocols::ExpandedKeyPair;
@@ -8,7 +8,8 @@ use solana_sdk::signature::Signer;
 use crate::serialization::{AggMessage1, SecretAggStepOne, PartialSignature};
 use multi_party_eddsa::protocols::musig2::{PrivatePartialNonces, PublicPartialNonces};
 use solana_sdk::signature::{Signature, SignerError};
-use solana_sdk::transaction::Transaction;
+use solana_sdk::transaction::Transaction;               // Crate-level error used everywhere
+use crate::serialization::Error as SerError;
 
 pub fn key_agg(
     keys: Vec<Pubkey>,
@@ -116,4 +117,78 @@ pub fn step_two(
 
     let sig = tx.signatures[0];
     Ok(PartialSignature(sig))
+}
+
+pub fn aggregate_and_attach_signature(
+    mut tx: Transaction,
+    keys: Vec<Pubkey>,
+    signatures: Vec<PartialSignature>,
+) -> Result<Transaction, Error> {
+
+    let aggkey = key_agg(keys, None)?;
+    let aggpubkey = Pubkey::new(&*aggkey.agg_public_key.to_bytes(true));
+
+    // 1. Ensure all R values match
+    if !signatures[1..]
+        .iter()
+        .all(|s| &s.0.as_ref()[..32] == &signatures[0].0.as_ref()[..32])
+    {
+        return Err(Error::MismatchMessages);
+    }
+
+    let deserialize_R = |s: &[u8]| {
+        Point::from_bytes(s).map_err(|e|
+            Error::DeserializationFailed {
+                error: SerError::InvalidPoint(e),
+                field_name: "signatures",
+            }
+        )
+    };
+    
+    let deserialize_s = |s: &[u8]| {
+        Scalar::from_bytes(s).map_err(|e|
+            Error::DeserializationFailed {
+                error: SerError::InvalidScalar(e),
+                field_name: "signatures",
+            }
+        )
+    };
+    
+
+    let first = musig2::PartialSignature {
+        R: deserialize_R(&signatures[0].0.as_ref()[..32])?,
+        my_partial_s: deserialize_s(&signatures[0].0.as_ref()[32..])?,
+    };
+
+    let s_parts: Vec<_> = signatures[1..]
+        .iter()
+        .map(|p| deserialize_s(&p.0.as_ref()[32..]))
+        .collect::<Result<_, _>>()?;
+
+    // 2. Aggregate
+    let full_sig = musig2::aggregate_partial_signatures(&first, &s_parts);
+
+    // 3. Attach to tx
+    let mut bytes = [0u8; 64];
+    bytes[..32].copy_from_slice(&*full_sig.R.to_bytes(true));
+    bytes[32..].copy_from_slice(&full_sig.s.to_bytes());
+
+    let recent_blockhash = tx.message.recent_blockhash;
+
+    println!("TX Blockhash from TS1 = {}", recent_blockhash);
+
+    tx.message.recent_blockhash = recent_blockhash;
+
+    println!("TX Blockhash from TS2 = {}", tx.message.recent_blockhash);
+
+    tx.signatures = vec![Signature::new(&bytes)];
+
+    // 4. Verify
+    tx.verify().map_err(|_| Error::InvalidSignature)?;
+
+    println!("TX Blockhash from TS3 = {}", tx.message.recent_blockhash);
+
+    println!("[aggregate] full signed tx (hex) = {}", hex::encode(bincode::serialize(&tx).unwrap()));
+
+    Ok(tx)
 }

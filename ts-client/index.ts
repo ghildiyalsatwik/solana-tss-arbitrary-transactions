@@ -29,6 +29,10 @@ type StepTwoResponse = {
   partial_signature: string;
 };
 
+type FinalSignResponse = {
+    tx_signature: string;
+  };
+
 const BASE_URL = "http://127.0.0.1:3000";
 
 async function main() {
@@ -46,9 +50,18 @@ async function main() {
 
   console.log("Aggregated pubkey:", aggregatedPubkey.toBase58());
 
-  console.log("💧 Requesting airdrop on devnet...");
-  const sig = await airdropTo(aggregatedPubkey.toBase58(), 0.5);
-  console.log("Airdrop signature:", sig);
+//   console.log("💧 Requesting airdrop on devnet...");
+//   const sig = await airdropTo(aggregatedPubkey.toBase58(), 0.5);
+//   console.log("Airdrop signature:", sig);
+
+console.log("💰 FUND REQUIRED");
+console.log("Send **0.1 SOL** to the aggregated public key:");
+console.log(`➡️  ${aggregatedPubkey.toBase58()}`);
+console.log("");
+
+await waitForKeypress("After funding, type Y and press Enter to continue: ");
+console.log("Continuing...\n");
+
 
   // ----------------------------------------
   // STEP 1 FOR BOTH SIGNERS
@@ -74,7 +87,20 @@ async function main() {
   // ----------------------------------------
   console.log("🧱 Building transaction (0.25 SOL)...");
 
-  const connection = new Connection(clusterApiUrl("devnet"), "confirmed");
+  const RPC_URL = "https://api.devnet.solana.com";
+
+  const connection = new Connection(RPC_URL, "confirmed");
+
+  console.log(
+    "TS Devnet Slot:",
+    await connection.getSlot()
+  );
+  
+  console.log(
+    "TS Latest Blockhash:",
+    await connection.getLatestBlockhash()
+  );
+  
   const recent = await connection.getLatestBlockhash();
 
   const tx = new Transaction({
@@ -82,11 +108,16 @@ async function main() {
     recentBlockhash: recent.blockhash,
   });
 
+  const unsignedBytes = tx.serialize({ requireAllSignatures: false });
+    console.log("TS unsigned tx (hex):", Buffer.from(unsignedBytes).toString("hex"));
+
+  console.log("Attached blochash: ", tx.recentBlockhash);
+
   tx.add(
     SystemProgram.transfer({
       fromPubkey: aggregatedPubkey,
       toPubkey: new PublicKey("D6cjkmS61Ar8UGFCCsq7QSH8y35WWy28vwYAJKNK6EXC"),
-      lamports: 0.25 * LAMPORTS_PER_SOL,
+      lamports: 0.015 * LAMPORTS_PER_SOL,
     })
   );
 
@@ -104,7 +135,7 @@ async function main() {
     1,
     txBase64,
     [signer1.public_key as string, signer2.public_key as string],
-    firstMessages as string[],
+    [firstMessages[1]] as string[],
     secretStates[0] as string
   );
 
@@ -114,13 +145,21 @@ async function main() {
     2,
     txBase64,
     [signer1.public_key as string, signer2.public_key as string],
-    firstMessages as string[],
+    [firstMessages[0]] as string[],
     secretStates[1] as string
   );
 
   console.log("Signer 2 Partial Signature:", partial2.partial_signature);
 
   console.log("🎉 Partial signing complete.");
+
+  const final = await finalizeTx(
+    txBase64,
+    [partial1.partial_signature, partial2.partial_signature],
+    [signer1.public_key, signer2.public_key]
+  );
+  
+  console.log("🚀 Final Tx Signature:", final.tx_signature);
 }
 
 // ----------------------
@@ -187,6 +226,31 @@ async function airdropTo(pubkeyStr: string, sol: number): Promise<string> {
 
   return signature;
 }
+
+async function finalizeTx(
+    txBase64: string,
+    partialSigs: string[],
+    keys: string[]
+  ): Promise<FinalSignResponse> {
+    const { data } = await axios.post<FinalSignResponse>(
+      `${BASE_URL}/finalize`,
+      {
+        tx: txBase64,
+        signatures: partialSigs,
+        keys
+      }
+    );
+    return data;
+  }
+
+  function waitForKeypress(prompt: string): Promise<void> {
+    return new Promise((resolve) => {
+      process.stdout.write(prompt);
+      process.stdin.resume();
+      process.stdin.once("data", () => resolve());
+    });
+  }
+  
 
 main().catch((err) => {
   console.error("Failed to run script:", err);

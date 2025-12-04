@@ -4050,6 +4050,7 @@ dependencies = [
  "console 0.16.1",
  "curv-kzen",
  "ed25519-dalek",
+ "hex 0.4.3",
  "multi-party-eddsa",
  "rand 0.7.3",
  "serde",
