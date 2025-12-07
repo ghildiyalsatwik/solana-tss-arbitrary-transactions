@@ -8,6 +8,11 @@ import {
   Transaction,
 } from "@solana/web3.js";
 import bs58 from "bs58";
+import {
+    getAssociatedTokenAddress,
+    createTransferCheckedInstruction,
+    TOKEN_2022_PROGRAM_ID
+  } from "@solana/spl-token";
 
 type GenerateResponse = {
   signer_id: number;
@@ -112,23 +117,37 @@ console.log("Continuing...\n");
   console.log("Server Blockhash:", bh.blockhash);
   console.log("Server Last Valid Height:", bh.last_valid_block_height);
   
-  const tx = new Transaction({
-    feePayer: aggregatedPubkey,
+//   const tx = new Transaction({
+//     feePayer: aggregatedPubkey,
+//     recentBlockhash: bh.blockhash,
+//   });
+
+//   const unsignedBytes = tx.serialize({ requireAllSignatures: false });
+//     console.log("TS unsigned tx (hex):", Buffer.from(unsignedBytes).toString("hex"));
+
+//   console.log("Attached blochash: ", tx.recentBlockhash);
+
+//   tx.add(
+//     SystemProgram.transfer({
+//       fromPubkey: aggregatedPubkey,
+//       toPubkey: new PublicKey("D6cjkmS61Ar8UGFCCsq7QSH8y35WWy28vwYAJKNK6EXC"),
+//       lamports: 0.015 * LAMPORTS_PER_SOL,
+//     })
+//   );
+
+const tx = await buildSplTransferTx({
+    rpcUrl: "https://api.devnet.solana.com",
+    mint: "44nwZGywSpAUCJ1X8QJJXm7Wjf8aq2Ff9Ht1cuRjrRuq",
+    from: aggregatedPubkey.toBase58(),
+    to: "D6cjkmS61Ar8UGFCCsq7QSH8y35WWy28vwYAJKNK6EXC",
+    amount: 1,           // 5 tokens (human readable)
+    decimals: 9,         // <-- put your mint decimals
+    feePayer: aggregatedPubkey.toBase58(),
     recentBlockhash: bh.blockhash,
   });
 
-  const unsignedBytes = tx.serialize({ requireAllSignatures: false });
-    console.log("TS unsigned tx (hex):", Buffer.from(unsignedBytes).toString("hex"));
+  tx.feePayer = aggregatedPubkey;
 
-  console.log("Attached blochash: ", tx.recentBlockhash);
-
-  tx.add(
-    SystemProgram.transfer({
-      fromPubkey: aggregatedPubkey,
-      toPubkey: new PublicKey("D6cjkmS61Ar8UGFCCsq7QSH8y35WWy28vwYAJKNK6EXC"),
-      lamports: 0.015 * LAMPORTS_PER_SOL,
-    })
-  );
 
   // Base64-encode unsigned tx
   const txBase64 = tx.serialize({ requireAllSignatures: false }).toString("base64");
@@ -258,6 +277,63 @@ async function finalizeTx(
       process.stdin.resume();
       process.stdin.once("data", () => resolve());
     });
+  }
+
+  async function buildSplTransferTx(params: {
+    rpcUrl: string;
+    mint: string;
+    from: string;
+    to: string;
+    amount: number;     // human readable (ex: 1.23)
+    decimals: number;   // mint decimals
+    feePayer: string;
+    recentBlockhash: string;
+  }) {
+    const {
+      rpcUrl, mint, from, to, amount,
+      decimals, feePayer, recentBlockhash
+    } = params;
+  
+    const connection = new Connection(rpcUrl, "confirmed");
+  
+    const mintPk = new PublicKey(mint);
+    const fromPk = new PublicKey(from);
+    const toPk = new PublicKey(to);
+    const feePayerPk = new PublicKey(feePayer);
+  
+    // -----------------------------------
+    // 1. Resolve ATAs
+    // -----------------------------------
+    const fromATA = await getAssociatedTokenAddress(mintPk, fromPk, false, TOKEN_2022_PROGRAM_ID);
+    const toATA = await getAssociatedTokenAddress(mintPk, toPk, false, TOKEN_2022_PROGRAM_ID);
+  
+    // -----------------------------------
+    // 2. Build SPL transfer instruction
+    // -----------------------------------
+    const amountInBaseUnits = BigInt(
+      Math.round(amount * 10 ** decimals)
+    );
+  
+    const ix = createTransferCheckedInstruction(
+      fromATA,        // source token account
+      mintPk,         // token mint
+      toATA,          // destination token account
+      fromPk,         // owner
+      amountInBaseUnits,
+      decimals,
+      [],
+      TOKEN_2022_PROGRAM_ID
+    );
+  
+    // -----------------------------------
+    // 3. Build transaction
+    // -----------------------------------
+    const tx = new Transaction({
+      feePayer: feePayerPk,
+      recentBlockhash
+    }).add(ix);
+  
+    return tx;
   }
   
 
