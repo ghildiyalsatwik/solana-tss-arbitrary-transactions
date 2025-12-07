@@ -101,11 +101,20 @@ console.log("Continuing...\n");
     await connection.getLatestBlockhash()
   );
   
-  const recent = await connection.getLatestBlockhash();
+  //const recent = await connection.getLatestBlockhash();
 
+  async function getBlockhash() {
+    const { data } = await axios.post("http://127.0.0.1:3000/blockhash");
+    return data;  // { blockhash, last_valid_block_height }
+  }
+  
+  const bh = await getBlockhash();
+  console.log("Server Blockhash:", bh.blockhash);
+  console.log("Server Last Valid Height:", bh.last_valid_block_height);
+  
   const tx = new Transaction({
     feePayer: aggregatedPubkey,
-    recentBlockhash: recent.blockhash,
+    recentBlockhash: bh.blockhash,
   });
 
   const unsignedBytes = tx.serialize({ requireAllSignatures: false });

@@ -110,6 +110,13 @@ struct FinalSignResponse {
     tx_signature: String,           // real Solana tx signature after broadcast
 }
 
+#[derive(Serialize)]
+struct BlockhashResponse {
+    blockhash: String,
+    last_valid_block_height: u64,
+}
+
+
 // ==================
 // Handlers
 // ==================
@@ -310,6 +317,26 @@ async fn finalize(
     })
 }
 
+async fn get_blockhash() -> Json<BlockhashResponse> {
+    let rpc = RpcClient::new("https://api.devnet.solana.com".to_string());
+
+    // 1. Get blockhash
+    let blockhash = rpc
+        .get_latest_blockhash()
+        .expect("failed to fetch blockhash");
+
+    // 2. Get block height (separate call)
+    let block_height = rpc
+        .get_block_height()
+        .expect("failed to fetch block height");
+
+    Json(BlockhashResponse {
+        blockhash: blockhash.to_string(),
+        // Solana defines "last valid block height" as current_height + 150
+        last_valid_block_height: block_height + 150,
+    })
+}
+
 // ==================
 // Bootstrap
 // ==================
@@ -327,6 +354,7 @@ async fn main() {
     .route("/step_one", post(step_one))   // NEW
     .route("/step_two", post(step_two))
     .route("/finalize", post(finalize))
+    .route("/blockhash", post(get_blockhash))
     .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
